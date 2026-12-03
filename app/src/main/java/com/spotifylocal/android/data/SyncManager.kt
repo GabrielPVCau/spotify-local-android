@@ -2,6 +2,7 @@ package com.spotifylocal.android.data
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -27,7 +28,16 @@ class SyncManager(
 
     companion object {
         const val SYNC_DIR_NAME = ".player-sync"
+        const val LIKED_FOLDER_NAME = "musicas curtidas"
     }
+
+    data class TrackLikeMoveResult(
+        val merged: MergedSyncData,
+        val oldRelPath: String,
+        val newRelPath: String,
+        val newUri: Uri?,
+        val moved: Boolean
+    )
 
     fun nowIsoUtc(): String = Instant.now().toString()
 
@@ -55,7 +65,8 @@ class SyncManager(
                         playCount = entry.playCount.coerceAtLeast(0),
                         lastPlayedAt = entry.lastPlayedAt,
                         liked = entry.liked,
-                        likedUpdatedAt = entry.likedUpdatedAt
+                        likedUpdatedAt = entry.likedUpdatedAt,
+                        originRelPath = entry.originRelPath
                     )
                 } else {
                     val totalPlays = existing.playCount + entry.playCount.coerceAtLeast(0)
@@ -65,7 +76,8 @@ class SyncManager(
                         playCount = totalPlays,
                         lastPlayedAt = latestPlayed,
                         liked = if (useIncomingLike) entry.liked else existing.liked,
-                        likedUpdatedAt = if (useIncomingLike) entry.likedUpdatedAt else existing.likedUpdatedAt
+                        likedUpdatedAt = if (useIncomingLike) entry.likedUpdatedAt else existing.likedUpdatedAt,
+                        originRelPath = entry.originRelPath ?: existing.originRelPath
                     )
                 }
             }
@@ -121,6 +133,160 @@ class SyncManager(
             }
             readMergedSyncData(rootTreeUri)
         }
+
+    suspend fun toggleLikeAndMoveFile(
+        rootTreeUri: Uri,
+        track: Track,
+        liked: Boolean,
+        knownOriginRelPath: String?
+    ): TrackLikeMoveResult = withContext(Dispatchers.IO) {
+        val oldRelPath = track.relPath.replace('\\', '/').trimStart('/')
+        val fileName = oldRelPath.substringAfterLast('/')
+        var newRelPath = oldRelPath
+        var newUri: Uri? = null
+        var moved = false
+        var originToStore: String? = knownOriginRelPath
+
+        val isInLikedFolder = oldRelPath.lowercase().startsWith("$LIKED_FOLDER_NAME/")
+
+        if (liked && !isInLikedFolder) {
+            val destRel = "$LIKED_FOLDER_NAME/$fileName"
+            val moveOutcome = moveDocumentByRelPath(rootTreeUri, oldRelPath, destRel)
+            if (moveOutcome != null) {
+                newRelPath = moveOutcome.first
+                newUri = moveOutcome.second
+                moved = true
+                originToStore = oldRelPath
+            }
+        } else if (!liked && isInLikedFolder) {
+            val destRel = knownOriginRelPath
+                ?.takeIf { it.isNotBlank() && !it.lowercase().startsWith("$LIKED_FOLDER_NAME/") }
+                ?: inferFallbackRelPath(fileName)
+            val moveOutcome = moveDocumentByRelPath(rootTreeUri, oldRelPath, destRel)
+            if (moveOutcome != null) {
+                newRelPath = moveOutcome.first
+                newUri = moveOutcome.second
+                moved = true
+            }
+            originToStore = null
+        }
+
+        updateAndroidSyncFile(rootTreeUri) { current ->
+            val now = nowIsoUtc()
+            val prev = current.tracks[oldRelPath] ?: SyncTrackEntry()
+            val updatedEntry = prev.copy(
+                liked = liked,
+                likedUpdatedAt = now,
+                originRelPath = if (liked) originToStore else null
+            )
+            val nextTracks = if (moved && newRelPath != oldRelPath) {
+                (current.tracks - oldRelPath) + (newRelPath to updatedEntry)
+            } else {
+                current.tracks + (newRelPath to updatedEntry)
+            }
+            current.copy(
+                version = 1,
+                deviceId = deviceId,
+                updatedAt = now,
+                tracks = nextTracks
+            )
+        }
+
+        TrackLikeMoveResult(
+            merged = readMergedSyncData(rootTreeUri),
+            oldRelPath = oldRelPath,
+            newRelPath = newRelPath,
+            newUri = newUri,
+            moved = moved
+        )
+    }
+
+    private fun inferFallbackRelPath(fileName: String): String {
+        val stem = fileName.substringBeforeLast('.')
+        val sepIdx = stem.indexOf(" - ")
+        if (sepIdx > 0) {
+            val artist = stem.substring(0, sepIdx).trim()
+            if (artist.isNotEmpty() && !artist.equals(LIKED_FOLDER_NAME, ignoreCase = true)) {
+                return "$artist/$fileName"
+            }
+        }
+        return fileName
+    }
+
+    private fun moveDocumentByRelPath(
+        rootTreeUri: Uri,
+        srcRelPath: String,
+        destRelPath: String
+    ): Pair<String, Uri>? {
+        val root = DocumentFile.fromTreeUri(context, rootTreeUri) ?: return null
+        val srcParts = srcRelPath.split('/').filter { it.isNotBlank() }
+        val destParts = destRelPath.split('/').filter { it.isNotBlank() }
+        if (srcParts.isEmpty() || destParts.isEmpty()) return null
+
+        var srcParent = root
+        for (segment in srcParts.dropLast(1)) {
+            srcParent = srcParent.findFile(segment)?.takeIf { it.isDirectory } ?: return null
+        }
+        val srcDoc = srcParent.findFile(srcParts.last())?.takeIf { it.isFile } ?: return null
+
+        var destParent = root
+        for (segment in destParts.dropLast(1)) {
+            destParent = destParent.findFile(segment)?.takeIf { it.isDirectory }
+                ?: destParent.createDirectory(segment)
+                ?: return null
+        }
+
+        val desiredName = destParts.last()
+        val finalName = resolveUniqueFileName(destParent, desiredName)
+        val finalRelPath = (destParts.dropLast(1) + finalName).joinToString("/")
+
+        if (finalName == srcParts.last()) {
+            val movedUri = runCatching {
+                DocumentsContract.moveDocument(
+                    context.contentResolver,
+                    srcDoc.uri,
+                    srcParent.uri,
+                    destParent.uri
+                )
+            }.getOrNull()
+            if (movedUri != null) {
+                return finalRelPath to movedUri
+            }
+        }
+
+        val mime = srcDoc.type ?: "audio/mpeg"
+        val copiedDoc = destParent.createFile(mime, finalName) ?: return null
+        val copyOk = runCatching {
+            context.contentResolver.openInputStream(srcDoc.uri)?.use { input ->
+                context.contentResolver.openOutputStream(copiedDoc.uri, "wt")?.use { output ->
+                    input.copyTo(output)
+                    output.flush()
+                } ?: return@runCatching false
+            } ?: return@runCatching false
+            copiedDoc.length() > 0L
+        }.getOrDefault(false)
+
+        if (!copyOk) {
+            runCatching { copiedDoc.delete() }
+            return null
+        }
+
+        srcDoc.delete()
+        return finalRelPath to copiedDoc.uri
+    }
+
+    private fun resolveUniqueFileName(destDir: DocumentFile, desiredName: String): String {
+        if (destDir.findFile(desiredName) == null) return desiredName
+        val dotIdx = desiredName.lastIndexOf('.')
+        val stem = if (dotIdx > 0) desiredName.substring(0, dotIdx) else desiredName
+        val ext = if (dotIdx > 0) desiredName.substring(dotIdx) else ""
+        var counter = 1
+        while (true) {
+            val candidate = "$stem ($counter)$ext"
+            if (destDir.findFile(candidate) == null) return candidate
+            counter++
+        }
+    }
 
     suspend fun setPlaylistPinned(
         rootTreeUri: Uri,

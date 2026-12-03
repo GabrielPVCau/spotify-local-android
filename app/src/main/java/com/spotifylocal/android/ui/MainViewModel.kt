@@ -63,6 +63,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
+    private val trackOrigins = mutableMapOf<String, String>()
 
     init {
         playerController.connect()
@@ -179,9 +180,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLike(track: Track) {
         val folderUri = _uiState.value.folderUri ?: return
         val newLiked = !track.liked
+        val knownOrigin = trackOrigins[track.relPath]
         viewModelScope.launch {
-            val merged = syncManager.setTrackLiked(folderUri, track.relPath, newLiked)
-            applyMergedSyncData(merged)
+            val result = syncManager.toggleLikeAndMoveFile(folderUri, track, newLiked, knownOrigin)
+            if (result.moved) {
+                if (newLiked) {
+                    trackOrigins[result.newRelPath] = result.oldRelPath
+                } else {
+                    trackOrigins.remove(result.oldRelPath)
+                }
+                applyMovedTrackToState(
+                    oldRelPath = result.oldRelPath,
+                    newRelPath = result.newRelPath,
+                    newUri = result.newUri,
+                    liked = newLiked
+                )
+            }
+            applyMergedSyncData(result.merged)
+        }
+    }
+
+    private fun applyMovedTrackToState(
+        oldRelPath: String,
+        newRelPath: String,
+        newUri: Uri?,
+        liked: Boolean
+    ) {
+        _uiState.update { state ->
+            val topFolder = newRelPath.substringBefore('/', "")
+            val hasParent = newRelPath.contains('/')
+            val newPlaylistId = if (hasParent && topFolder.isNotEmpty()) topFolder else MusicScanner.PLAYLIST_ROOT_ID
+            val newPlaylistName = if (hasParent && topFolder.isNotEmpty()) {
+                topFolder
+            } else {
+                state.folderName.ifBlank { "Música" }
+            }
+
+            val updatedAll = state.allTracks.map { t ->
+                if (t.relPath == oldRelPath) {
+                    t.copy(
+                        relPath = newRelPath,
+                        uri = newUri ?: t.uri,
+                        playlistId = newPlaylistId,
+                        playlistName = newPlaylistName,
+                        liked = liked
+                    )
+                } else {
+                    t
+                }
+            }
+
+            val specialPlaylists = state.playlists.filter { it.isSpecial }
+            val existingFolderMeta = state.playlists.filter { !it.isSpecial }.associateBy { it.id }
+            val grouped = updatedAll.groupBy { it.playlistId }
+            val folderPlaylists = grouped.map { (pid, tracks) ->
+                val prev = existingFolderMeta[pid]
+                val pname = tracks.firstOrNull()?.playlistName ?: prev?.name ?: pid
+                Playlist(
+                    id = pid,
+                    name = pname,
+                    tracks = tracks,
+                    pinned = prev?.pinned ?: false,
+                    sortOrder = prev?.sortOrder ?: 0
+                )
+            }.sortedWith(
+                compareByDescending<Playlist> { it.pinned }
+                    .thenBy { it.sortOrder }
+                    .thenBy { it.name.lowercase() }
+            )
+
+            val rebuiltSpecial = specialPlaylists.map { pl ->
+                when (pl.id) {
+                    MusicScanner.PLAYLIST_LIKED_ID -> pl.copy(tracks = updatedAll.filter { it.liked })
+                    MusicScanner.PLAYLIST_ALL_ID -> pl.copy(tracks = updatedAll)
+                    else -> pl
+                }
+            }
+
+            state.copy(
+                allTracks = updatedAll,
+                playlists = rebuiltSpecial + folderPlaylists
+            )
         }
     }
 
@@ -208,6 +287,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun applyMergedSyncData(merged: MergedSyncData) {
+        for ((relPath, stats) in merged.tracks) {
+            val orig = stats.originRelPath
+            if (!orig.isNullOrBlank()) {
+                trackOrigins[relPath] = orig
+            }
+        }
         _uiState.update { state ->
             val updatedAll = state.allTracks.map { track ->
                 val stats = merged.tracks[track.relPath]

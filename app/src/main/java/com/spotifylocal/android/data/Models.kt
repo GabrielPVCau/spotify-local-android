@@ -61,7 +61,8 @@ data class SyncTrackEntry(
     @SerialName("play_count") val playCount: Int = 0,
     @SerialName("last_played_at") val lastPlayedAt: String? = null,
     val liked: Boolean = false,
-    @SerialName("liked_updated_at") val likedUpdatedAt: String? = null
+    @SerialName("liked_updated_at") val likedUpdatedAt: String? = null,
+    @SerialName("origin_rel_path") val originRelPath: String? = null
 )
 
 @Serializable
@@ -75,7 +76,8 @@ data class MergedTrackStats(
     val playCount: Int = 0,
     val lastPlayedAt: String? = null,
     val liked: Boolean = false,
-    val likedUpdatedAt: String? = null
+    val likedUpdatedAt: String? = null,
+    val originRelPath: String? = null
 )
 
 data class MergedPlaylistMeta(
