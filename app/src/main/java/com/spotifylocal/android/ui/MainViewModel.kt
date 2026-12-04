@@ -180,23 +180,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleLike(track: Track) {
         val folderUri = _uiState.value.folderUri ?: return
         val newLiked = !track.liked
-        val knownOrigin = trackOrigins[track.relPath]
         viewModelScope.launch {
-            val result = syncManager.toggleLikeAndMoveFile(folderUri, track, newLiked, knownOrigin)
-            if (result.moved) {
-                if (newLiked) {
-                    trackOrigins[result.newRelPath] = result.oldRelPath
-                } else {
-                    trackOrigins.remove(result.oldRelPath)
-                }
-                applyMovedTrackToState(
-                    oldRelPath = result.oldRelPath,
-                    newRelPath = result.newRelPath,
-                    newUri = result.newUri,
-                    liked = newLiked
-                )
-            }
-            applyMergedSyncData(result.merged)
+            val merged = syncManager.setTrackLiked(folderUri, track.relPath, newLiked)
+            applyMergedSyncData(merged)
         }
     }
 
