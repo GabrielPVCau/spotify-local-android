@@ -132,7 +132,9 @@ fun SpotifyLocalApp(
                         onSortSelected = { viewModel.setSortOption(it) },
                         onPinSort = { viewModel.pinCurrentSortAsDefault() },
                         onFilterChange = { viewModel.setPlaylistFilterQuery(it) },
-                        onTogglePlaylistPin = { viewModel.togglePlaylistPin(selectedPlaylist) }
+                        onTogglePlaylistPin = { viewModel.togglePlaylistPin(selectedPlaylist) },
+                        onDeleteFolder = { viewModel.deletePlaylistFolder(selectedPlaylist) },
+                        onOpenTrackFolder = { viewModel.openTrackFolder(it) }
                     )
                 } else {
                     when (uiState.currentTab) {

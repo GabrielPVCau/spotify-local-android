@@ -1,8 +1,10 @@
 package com.spotifylocal.android.data
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.widget.Toast
 import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -273,6 +275,72 @@ class SyncManager(
 
         srcDoc.delete()
         return finalRelPath to copiedDoc.uri
+    }
+
+    suspend fun deletePlaylistFolder(
+        rootTreeUri: Uri,
+        folderName: String,
+        relPathsInFolder: List<String>
+    ): MergedSyncData? = withContext(Dispatchers.IO) {
+        if (folderName.isBlank() || folderName.startsWith(".") || folderName == MusicScanner.PLAYLIST_ROOT_ID) {
+            return@withContext null
+        }
+        val root = DocumentFile.fromTreeUri(context, rootTreeUri) ?: return@withContext null
+        val folderDoc = root.findFile(folderName)?.takeIf { it.isDirectory } ?: return@withContext null
+        if (!folderDoc.delete()) {
+            return@withContext null
+        }
+
+        updateAndroidSyncFile(rootTreeUri) { current ->
+            val now = nowIsoUtc()
+            val removeSet = relPathsInFolder.toSet()
+            current.copy(
+                version = 1,
+                deviceId = deviceId,
+                updatedAt = now,
+                tracks = current.tracks.filterKeys { it !in removeSet },
+                playlists = current.playlists - folderName
+            )
+        }
+        readMergedSyncData(rootTreeUri)
+    }
+
+    fun openTrackFolder(rootTreeUri: Uri, track: Track) {
+        val root = DocumentFile.fromTreeUri(context, rootTreeUri) ?: return
+        val parts = track.relPath.replace('\\', '/').trimStart('/').split('/').filter { it.isNotBlank() }
+        var targetDir = root
+        for (segment in parts.dropLast(1)) {
+            targetDir = targetDir.findFile(segment)?.takeIf { it.isDirectory } ?: break
+        }
+
+        val viewDirIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(targetDir.uri, DocumentsContract.Document.MIME_TYPE_DIR)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val launched = runCatching {
+            context.startActivity(viewDirIntent)
+            true
+        }.getOrDefault(false)
+
+        if (!launched) {
+            val fallbackIntent = Intent(Intent.ACTION_VIEW, targetDir.uri).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val fallbackLaunched = runCatching {
+                context.startActivity(Intent.createChooser(fallbackIntent, "Abrir pasta da música").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                })
+                true
+            }.getOrDefault(false)
+
+            if (!fallbackLaunched) {
+                Toast.makeText(
+                    context,
+                    "Pasta: ${track.playlistName}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
     }
 
     private fun resolveUniqueFileName(destDir: DocumentFile, desiredName: String): String {

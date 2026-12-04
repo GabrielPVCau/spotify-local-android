@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Shuffle
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -33,6 +35,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -44,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.spotifylocal.android.data.MusicScanner
 import com.spotifylocal.android.data.Playlist
 import com.spotifylocal.android.data.SortOption
 import com.spotifylocal.android.data.Track
@@ -69,9 +73,12 @@ fun PlaylistDetailScreen(
     onSortSelected: (SortOption) -> Unit,
     onPinSort: () -> Unit,
     onFilterChange: (String) -> Unit,
-    onTogglePlaylistPin: () -> Unit
+    onTogglePlaylistPin: () -> Unit,
+    onDeleteFolder: () -> Unit = {},
+    onOpenTrackFolder: ((Track) -> Unit)? = null
 ) {
     var sortMenuExpanded by remember { mutableStateOf(false) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -109,6 +116,15 @@ fun PlaylistDetailScreen(
                         contentDescription = "Fixar playlist",
                         tint = if (playlist.pinned) SpotifyGreen else SpotifyTextSecondary
                     )
+                }
+                if (playlist.id != MusicScanner.PLAYLIST_ROOT_ID) {
+                    IconButton(onClick = { showDeleteDialog = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.Delete,
+                            contentDescription = "Apagar pasta",
+                            tint = Color(0xFFFF6B6B)
+                        )
+                    }
                 }
             }
         }
@@ -254,9 +270,37 @@ fun PlaylistDetailScreen(
                     track = track,
                     isCurrent = track.relPath == currentTrackRelPath,
                     onClick = { onTrackClick(index) },
-                    onToggleLike = { onToggleLike(track) }
+                    onToggleLike = { onToggleLike(track) },
+                    onOpenFolder = onOpenTrackFolder?.let { cb -> { cb(track) } }
                 )
             }
+        }
+
+        if (showDeleteDialog) {
+            AlertDialog(
+                onDismissRequest = { showDeleteDialog = false },
+                title = { Text("Apagar pasta \"${playlist.name}\"?") },
+                text = {
+                    Text(
+                        "Isso excluirá permanentemente a pasta \"${playlist.name}\" e todas as ${tracks.size} músicas dentro dela do aparelho."
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showDeleteDialog = false
+                            onDeleteFolder()
+                        }
+                    ) {
+                        Text("Apagar", color = Color(0xFFFF6B6B))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showDeleteDialog = false }) {
+                        Text("Cancelar")
+                    }
+                }
+            )
         }
     }
 }

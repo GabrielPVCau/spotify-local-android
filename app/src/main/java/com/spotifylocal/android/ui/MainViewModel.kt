@@ -278,6 +278,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deletePlaylistFolder(playlist: Playlist) {
+        if (playlist.isSpecial || playlist.id == MusicScanner.PLAYLIST_ROOT_ID) return
+        val folderUri = _uiState.value.folderUri ?: return
+        viewModelScope.launch {
+            val relPaths = playlist.tracks.map { it.relPath }
+            val merged = syncManager.deletePlaylistFolder(folderUri, playlist.id, relPaths) ?: return@launch
+            val removeSet = relPaths.toSet()
+            _uiState.update { state ->
+                val remainingTracks = state.allTracks.filter { it.relPath !in removeSet }
+                val updatedPlaylists = state.playlists
+                    .filter { it.id != playlist.id }
+                    .map { pl ->
+                        when (pl.id) {
+                            MusicScanner.PLAYLIST_LIKED_ID -> pl.copy(tracks = remainingTracks.filter { it.liked })
+                            MusicScanner.PLAYLIST_ALL_ID -> pl.copy(tracks = remainingTracks)
+                            else -> pl
+                        }
+                    }
+                state.copy(
+                    allTracks = remainingTracks,
+                    playlists = updatedPlaylists,
+                    selectedPlaylistId = if (state.selectedPlaylistId == playlist.id) null else state.selectedPlaylistId
+                )
+            }
+            applyMergedSyncData(merged)
+        }
+    }
+
+    fun openTrackFolder(track: Track) {
+        val folderUri = _uiState.value.folderUri ?: return
+        syncManager.openTrackFolder(folderUri, track)
+    }
+
     private fun onTrackCompleted(relPath: String) {
         val folderUri = _uiState.value.folderUri ?: return
         viewModelScope.launch {
